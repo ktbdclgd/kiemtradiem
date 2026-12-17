@@ -1,5 +1,5 @@
 // Offline cache for the app shell only. Photos are never fetched, cached or stored.
-const CACHE = 'omr-score-v3';
+const CACHE = 'omr-score-v4';
 const FILES = ['./', 'index.html'];
 
 self.addEventListener('install', e => {
