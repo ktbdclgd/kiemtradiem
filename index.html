@@ -34,7 +34,7 @@ button:disabled{opacity:.5}
 .sum{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px}
 .chip{border-radius:99px;padding:3px 10px;font-size:13px;font-weight:600}
 .c-ok{background:#e6f5ec;color:var(--ok)}.c-warn{background:#fff3da;color:var(--warn)}.c-err{background:#fde8e7;color:var(--err)}
-.row{display:grid;grid-template-columns:34px 1fr 84px;gap:8px;align-items:center;padding:6px 2px;border-bottom:1px solid #eef1f4}
+.row{display:grid;grid-template-columns:34px 1fr 104px;gap:8px;align-items:center;padding:6px 2px;border-bottom:1px solid #eef1f4}
 .row:last-child{border-bottom:0}
 .stt{font-weight:700;color:var(--mut);text-align:center}
 .crop canvas{height:54px;max-width:100%;background:#fff;border:1px solid var(--line);border-radius:6px;display:block}
@@ -42,6 +42,10 @@ button:disabled{opacity:.5}
 .score{font-size:26px;font-weight:800;text-align:center;border-radius:10px;padding:4px 0}
 .s-ok{background:#e6f5ec;color:var(--ok)}.s-warn{background:#fff3da;color:var(--warn)}.s-err{background:#fde8e7;color:var(--err)}
 .n-warn{color:var(--warn)}.n-err{color:var(--err)}
+.c-edit{background:#e4eeff;color:#1f5fd6}
+.n-edit{color:#1f5fd6;font-weight:600}
+.rnote{font-size:11px;font-weight:600;color:#1f5fd6;text-align:center;margin-top:3px;line-height:1.25}
+.row.has-edit{box-shadow:inset 3px 0 0 #1f5fd6;padding-left:6px}
 .foot{font-size:12px;color:var(--mut);padding:4px 4px 24px}
 .hidden{display:none!important}
 </style>
@@ -82,7 +86,7 @@ button:disabled{opacity:.5}
 
   <div class="foot">
     Ảnh chỉ tồn tại trong bộ nhớ tạm của trình duyệt và bị xóa khi bấm "Tờ khác". Trang chặn mọi kết nối mạng (CSP).
-    Máy chỉ đọc ô tô tròn; bạn tự đối chiếu với chữ viết tay hiển thị bên cạnh.
+    Máy chỉ đọc ô tô tròn; bạn tự đối chiếu với chữ viết tay hiển thị bên cạnh. Dòng có thẻ xanh dương "xóa" là nơi máy thấy dấu tẩy, vệt bút xóa trắng hoặc gạch sửa (ở ô tô hoặc ở điểm chữ); gạch ngắn hoặc viết chồng lên chữ có thể sót, hãy nhìn lại ảnh cắt.
   </div>
 </main>
 
@@ -432,7 +436,7 @@ function attempt(bin,W,H,d,pts,k){
     ok:true,W,H,d,pitchC,pitchR,nRows,fills,centers,colVec:cv,toImageDisplay,
     orient:{inkL,inkR,uncertain:sideUncertain},
     detected:A.length,expected:nRows*COLS,
-    debug:{pts,inl:A.map(q=>[q.x,q.y])}
+    debug:{pts,inl:A.map(q=>[q.x,q.y])},bin
   };
 }
 
@@ -478,7 +482,113 @@ function sampleCrop(img,res,r,cf0,cf1,hf,outW,outH){
   return out;
 }
 
-return {analyze,interpret,sampleCrop,colName,COLS};
+// ---- erasure / correction detection
+const RING_MIN=0.65, STRIKE_MIN=0.5, SOLID_MIN=0.035, WHITE_MIN=0.011, STEP_MIN=12, REL_MIN=7;
+// share of the bubble outline that is still printed: a white-out or eraser leaves holes in the ring
+function ringFrac(bin,W,H,cx,cy,d){
+  let hit=0; const n=36;
+  for(let a=0;a<n;a++){
+    const t=a/n*2*Math.PI, cs=Math.cos(t), sn=Math.sin(t); let ok=0;
+    for(let r=0.34*d;r<=0.58*d;r+=1){
+      const x=Math.round(cx+r*cs), y=Math.round(cy+r*sn);
+      if(x>=0&&y>=0&&x<W&&y<H&&bin[y*W+x]){ ok=1; break; }
+    }
+    hit+=ok;
+  }
+  return hit/n;
+}
+// handwriting cell: strike-through, scribble, red pen, correction fluid
+function textFeat(rgba,w,h){
+  const bin=binarize(rgba,w,h,Math.max(8,Math.round(h*0.7)),18);
+  const x0=Math.round(w*0.07), x1=Math.round(w*0.93), y0=Math.round(h*0.14), y1=Math.round(h*0.80);
+  const area=(x1-x0)*(y1-y0); let red=0, solid=0;
+  for(let y=y0;y<y1;y++) for(let x=x0;x<x1;x++){
+    const i=y*w+x, o=i*4, r=rgba[o], g=rgba[o+1], b=rgba[o+2];
+    if(r>110&&r-g>45&&r-b>45) red++;
+    if(bin[i]&&y>=y0+2&&y<y1-2&&x>=x0+2&&x<x1-2){
+      let all=1;
+      for(let dy=-2;dy<=2&&all;dy++) for(let dx=-2;dx<=2;dx++) if(!bin[(y+dy)*w+x+dx]){ all=0; break; }
+      solid+=all;
+    }
+  }
+  let best=0; const ya=Math.round(h*0.2), yb=Math.round(h*0.72);
+  for(let a=-0.26;a<=0.261;a+=0.035){
+    const t=Math.tan(a);
+    for(let yc=ya;yc<=yb;yc++){
+      let cur=0,gap=0;
+      for(let x=x0;x<=x1;x++){
+        const y=Math.round(yc+t*(x-w/2));
+        if(y<y0+1||y>y1-2){ cur=0; gap=0; continue; }
+        if(bin[y*w+x]||bin[(y-1)*w+x]||bin[(y+1)*w+x]){ cur+=1+gap; gap=0; if(cur>best) best=cur; }
+        else { gap++; if(gap>1){ cur=0; gap=0; } }
+      }
+    }
+  }
+  // correction fluid: bare-paper pixels clearly brighter than the local paper level (local mean over paper only)
+  const N=w*h, L=new Float32Array(N), Mk=new Uint8Array(N);
+  for(let i=0;i<N;i++) L[i]=0.299*rgba[i*4]+0.587*rgba[i*4+1]+0.114*rgba[i*4+2];
+  for(let y=2;y<h-2;y++) for(let x=2;x<w-2;x++){
+    let near=0;
+    for(let dy=-2;dy<=2&&!near;dy++) for(let dx=-2;dx<=2;dx++) if(bin[(y+dy)*w+x+dx]){ near=1; break; }
+    Mk[y*w+x]=near?0:1;
+  }
+  const W1=w+1, iL=new Float64Array(W1*(h+1)), iM=new Float64Array(W1*(h+1));
+  for(let y=0;y<h;y++){
+    let sa=0,sb=0;
+    for(let x=0;x<w;x++){ const m=Mk[y*w+x]; sa+=L[y*w+x]*m; sb+=m; iL[(y+1)*W1+x+1]=iL[y*W1+x+1]+sa; iM[(y+1)*W1+x+1]=iM[y*W1+x+1]+sb; }
+  }
+  const RR=Math.max(10,Math.round(h*0.45)), wy0=Math.round(h*0.08);
+  let pn=0, bright=0;
+  for(let y=wy0;y<y1;y++) for(let x=x0;x<x1;x++){
+    if(!Mk[y*w+x]) continue;
+    const ya2=Math.max(0,y-RR), yb2=Math.min(h-1,y+RR), xa=Math.max(0,x-RR), xb=Math.min(w-1,x+RR);
+    const sM=iM[(yb2+1)*W1+xb+1]-iM[ya2*W1+xb+1]-iM[(yb2+1)*W1+xa]+iM[ya2*W1+xa];
+    if(sM<20) continue;
+    const sL=iL[(yb2+1)*W1+xb+1]-iL[ya2*W1+xb+1]-iL[(yb2+1)*W1+xa]+iL[ya2*W1+xa];
+    pn++; if(L[y*w+x]-sL/sM>16) bright++;
+  }
+  // a patch of correction fluid is a flat, brighter area: look for a brightness step between parts of the cell
+  const nbk=6, bl=[], lv=[];
+  for(let k=0;k<nbk;k++) bl.push([]);
+  for(let y=wy0;y<y1;y++) for(let x=x0;x<x1;x++) if(Mk[y*w+x]){ const v=L[y*w+x]; bl[Math.min(nbk-1,Math.floor((x-x0)/(x1-x0)*nbk))].push(v); lv.push(v); }
+  const bm=bl.filter(b=>b.length>=80).map(median);
+  const step=bm.length>=3?Math.max(...bm)-Math.min(...bm):0, level=lv.length?median(lv):0;
+  return {strike:best/(x1-x0),solid:solid/area,red:red/area,redN:red,white:pn?bright/pn:0,whiteN:bright,step,level};
+}
+function textReasons(t,solidRef,rel){
+  const r=[];
+  if(t.strike>=STRIKE_MIN) r.push('gạch xóa/viết lại');
+  if(t.solid>=Math.max(SOLID_MIN,3*solidRef)) r.push('bôi xóa');
+  if((t.white>=WHITE_MIN&&t.whiteN>=40)||t.step>=STEP_MIN||(rel||0)>=REL_MIN) r.push('vệt bút xóa trắng');
+  if(t.redN>=25&&t.red>=0.004) r.push('mực đỏ');
+  return r;
+}
+function textEdit(rgba,w,h){ const t=textFeat(rgba,w,h); t.reasons=textReasons(t,0); t.edited=t.reasons.length>0; return t; }
+function findEdits(img,res,T1){
+  const T0=Math.max(0.3,T1-0.18), out=[];
+  const cw=Math.max(60,Math.round(3.6*res.pitchC*1.4)), ch=Math.max(24,Math.round(1.1*res.pitchR*1.4));
+  const tes=[];
+  for(let r=0;r<res.nRows;r++) tes.push(textFeat(sampleCrop(img,res,r,-3.95,-0.4,0.55,cw,ch),cw,ch));
+  const levels=tes.map(t=>t.level), solidRef=median(tes.map(t=>t.solid));   // pen thickness differs per writer/photo: judge scribbles relative to this sheet
+  for(let r=0;r<res.nRows;r++){
+    const f=res.fills[r], cols=[], ghost=[], te=tes[r];
+    if(!f.some(v=>v<0)){
+      for(let c=0;c<COLS;c++){
+        if(f[c]>=T0){ if(f[c]<T1) ghost.push(c); continue; }
+        const p=res.centers[r][c];
+        if(ringFrac(res.bin,res.W,res.H,p[0],p[1],res.d)<RING_MIN) cols.push(c);
+      }
+    }
+    const gh=f.some(v=>v>=T1)?ghost:[];   // a faint mark next to a clear one = erased answer
+    const nbL=[]; for(let k=Math.max(0,r-4);k<=Math.min(res.nRows-1,r+4);k++) if(k!==r) nbL.push(levels[k]);
+    const rel=nbL.length>=2?te.level-median(nbL):0;   // brighter than the cells around it
+    te.reasons=textReasons(te,solidRef,rel); te.edited=te.reasons.length>0;
+    out.push({cols,ghost:gh,text:te,any:cols.length>0||gh.length>0||te.edited});
+  }
+  return out;
+}
+
+return {analyze,interpret,sampleCrop,findEdits,textEdit,colName,COLS};
 })();
 // ==CORE END==
 
@@ -570,12 +680,14 @@ function render(){
     return;
   }
   const T1=parseFloat($('thr').value), out=OMR.interpret(res,T1), stt0=parseInt($('stt0').value,10)||1;
-  const cnt={ok:0,warn:0,err:0}; out.forEach(o=>cnt[o.status]++);
+  const ed=OMR.findEdits(imgData,res,T1);
+  out.forEach((o,r)=>{ if(ed[r].ghost.length&&o.status==='warn'&&o.note.indexOf('Có ô tô mờ')===0){ o.status='ok'; o.note=''; } });
+  const cnt={ok:0,warn:0,err:0,edit:0}; out.forEach(o=>cnt[o.status]++); ed.forEach(e=>{ if(e.any) cnt.edit++; });
   let msg='Đã đọc '+res.nRows+' dòng.';
   if(res.orient.uncertain) msg+=' Chưa chắc hướng phiếu, nếu điểm lệch hãy chụp lại.';
   if(res.detected<0.6*res.expected) msg+=' Nhận dạng ô tròn còn thấp, nên chụp rõ hơn.';
   setStatus(msg,res.orient.uncertain);
-  sumEl.innerHTML='<span class="chip c-ok">'+cnt.ok+' ổn</span><span class="chip c-warn">'+cnt.warn+' cần xem</span><span class="chip c-err">'+cnt.err+' lỗi tô</span>';
+  sumEl.innerHTML='<span class="chip c-ok">'+cnt.ok+' ổn</span><span class="chip c-warn">'+cnt.warn+' cần xem</span><span class="chip c-err">'+cnt.err+' lỗi tô</span><span class="chip c-edit">'+cnt.edit+' có xóa</span>';
 
   // overlay on the photo
   const col={ok:'#1fae5b',warn:'#f0a000',err:'#e5322b'}, dc=res.colVec, fs=Math.max(12,res.pitchR*0.72);
@@ -590,21 +702,42 @@ function render(){
     ctx.fillStyle=col[o.status]; ctx.beginPath();
     if(ctx.roundRect) ctx.roundRect(bx-tw/2,by-fs*0.62,tw,fs*1.24,fs*0.3); else ctx.rect(bx-tw/2,by-fs*0.62,tw,fs*1.24);
     ctx.fill(); ctx.fillStyle='#fff'; ctx.fillText(label,bx,by);
+    const e=ed[r];
+    if(e.any){
+      const tag='xóa', tw2=ctx.measureText(tag).width+fs*0.8, tx=bx+tw/2+tw2/2+fs*0.25;
+      ctx.fillStyle='#1f5fd6'; ctx.beginPath();
+      if(ctx.roundRect) ctx.roundRect(tx-tw2/2,by-fs*0.62,tw2,fs*1.24,fs*0.3); else ctx.rect(tx-tw2/2,by-fs*0.62,tw2,fs*1.24);
+      ctx.fill(); ctx.fillStyle='#fff'; ctx.fillText(tag,tx,by);
+      ctx.strokeStyle='#1f5fd6'; ctx.lineWidth=Math.max(2,res.d*0.14);
+      e.cols.concat(e.ghost).forEach(c=>{ const p=res.centers[r][c]; ctx.beginPath(); ctx.arc(p[0],p[1],res.d*0.72,0,Math.PI*2); ctx.stroke(); });
+      if(e.text.edited){
+        const q=[[-3.95,r-0.5],[-0.4,r-0.5],[-0.4,r+0.5],[-3.95,r+0.5]].map(a=>res.toImageDisplay(a[0],a[1],r));
+        ctx.beginPath(); ctx.moveTo(q[0][0],q[0][1]); for(let i=1;i<4;i++) ctx.lineTo(q[i][0],q[i][1]); ctx.closePath(); ctx.stroke();
+      }
+    }
   });
   if($('dbg').checked) drawDebug(ctx,res);
 
   // list with rectified handwriting crop next to bubble score
   const only=$('onlyWarn').checked, k=1.4, cw=Math.round(3.6*res.pitchC*k), ch=Math.round(1.1*res.pitchR*k);
   out.forEach((o,r)=>{
-    if(only&&o.status==='ok') return;
-    const row=document.createElement('div'); row.className='row';
+    if(only&&o.status==='ok'&&!ed[r].any) return;
+    const row=document.createElement('div'); row.className='row'+(ed[r].any?' has-edit':'');
     const crop=document.createElement('canvas'); crop.width=cw; crop.height=ch;
     crop.getContext('2d').putImageData(new ImageData(OMR.sampleCrop(imgData,res,r,-3.95,-0.4,0.55,cw,ch),cw,ch),0,0);
     const mid=document.createElement('div'); mid.className='crop'; mid.appendChild(crop);
     if(o.note){ const n=document.createElement('div'); n.className='note n-'+(o.status==='ok'?'warn':o.status); n.textContent=o.note; mid.appendChild(n); }
+    const e=ed[r];
+    // edit in the handwritten-score cell -> note under that cell; edit in the bubbles -> note under the score read from them
+    if(e.text.edited){ const n=document.createElement('div'); n.className='note n-edit'; n.textContent='✎ Điểm chữ có xóa/sửa: '+e.text.reasons.join(', '); mid.appendChild(n); }
     const a=document.createElement('div'); a.className='stt'; a.textContent=stt0+r;
     const s=document.createElement('div'); s.className='score s-'+o.status; s.textContent=o.text;
-    row.append(a,mid,s); rowsEl.appendChild(row);
+    const right=document.createElement('div'); right.appendChild(s);
+    if(e.cols.length||e.ghost.length){
+      const parts=[]; if(e.cols.length) parts.push('tẩy ô '+e.cols.map(OMR.colName).join(', ')); if(e.ghost.length) parts.push('đã xóa ô '+e.ghost.map(OMR.colName).join(', '));
+      const n=document.createElement('div'); n.className='rnote'; n.textContent='✎ Tô điểm có xóa/sửa: '+parts.join('; '); right.appendChild(n);
+    }
+    row.append(a,mid,right); rowsEl.appendChild(row);
   });
   $('resCard').classList.remove('hidden');
 }
@@ -636,8 +769,8 @@ $('file').onchange=async e=>{
 ['thr','onlyWarn','dbg','stt0'].forEach(id=>$(id).addEventListener('input',()=>{ if(state) render(); }));
 $('btnCopy').onclick=async()=>{
   if(!state||!state.res.ok) return;
-  const stt0=parseInt($('stt0').value,10)||1, out=OMR.interpret(state.res,parseFloat($('thr').value));
-  const txt=out.map((o,r)=>(stt0+r)+'\t'+o.text).join('\n');
+  const stt0=parseInt($('stt0').value,10)||1, T=parseFloat($('thr').value), out=OMR.interpret(state.res,T), ed=OMR.findEdits(state.imgData,state.res,T);
+  const txt=out.map((o,r)=>(stt0+r)+'\t'+o.text+(ed[r].any?'\tcó xóa':'')).join('\n');
   try{ await navigator.clipboard.writeText(txt); setStatus('Đã sao chép '+out.length+' dòng.'); }catch(e){ setStatus('Không sao chép được: '+e.message,true); }
 };
 // never keep pictures around when the page is hidden or closed
